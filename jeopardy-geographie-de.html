@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Jeopardy – Geographie</title>
+<style>
+  :root { --bg:#0f172a; --card:#111827; --accent:#38bdf8; --ok:#22c55e; --bad:#ef4444; }
+  * { box-sizing: border-box; }
+  body{margin:0;font-family:system-ui,Segoe UI,Roboto,Arial;background:var(--bg);color:#e5e7eb;display:flex;flex-direction:column;min-height:100vh}
+  header{padding:16px 20px;border-bottom:1px solid #1f2937;display:flex;justify-content:space-between;align-items:center}
+  .board{display:grid;gap:8px;padding:16px;grid-template-columns:repeat(4,1fr);max-width:1200px;margin:0 auto 24px}
+  .cell{background:var(--card);border:1px solid #1f2937;border-radius:12px;min-height:90px;
+        display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;cursor:pointer}
+  .cell.category{background:#0b1220;color:#93c5fd;font-weight:700}
+  .cell.used{opacity:.35;cursor:not-allowed}
+  .cell.points{color:#fbbf24;font-size:22px;font-weight:800}
+  .hud{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+  .btn{background:var(--accent);border:0;color:#0b1220;padding:8px 14px;border-radius:999px;font-weight:700;cursor:pointer}
+  dialog{border:0;border-radius:16px;padding:0;max-width:700px;width:92%}
+  .modal{background:#0b1220;color:#e5e7eb;border:1px solid #1f2937;border-radius:16px;padding:18px}
+  .modal h2{margin:.2rem 0 1rem}
+  .modal footer{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  input[type=text]{width:100%;padding:10px;border-radius:10px;border:1px solid #1f2937;background:#0f172a;color:#e5e7eb}
+  .pill{padding:4px 10px;border-radius:999px;background:#0f172a;border:1px solid #1f2937}
+  .info{opacity:.85;font-size:.9rem;margin:0 16px 20px;text-align:center}
+  @media (max-width: 800px){
+    .cell{min-height:70px}
+    .cell.points{font-size:18px}
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="hud">
+      <span class="pill">Punkte: <strong id="score">0</strong></span>
+      <span class="pill">Zeit: <strong id="timer">—</strong></span>
+    </div>
+    <button class="btn" id="resetBtn">Zurücksetzen</button>
+  </header>
+
+  <p class="info">Wähle ein Feld! Timer: 25 s/Frage. Richtig = +Punkte; falsch/überspringen/Timeout = −halbe Punkte. (Groß-/Kleinschreibung wird ignoriert.)</p>
+
+  <main class="board" id="board"></main>
+
+  <dialog id="qdlg" aria-label="Fragedialog">
+    <div class="modal">
+      <h2 id="qtitle">Kategorie – 100</h2>
+      <p id="qtext"></p>
+      <label class="sr-only" for="answer">Deine Antwort</label>
+      <input id="answer" type="text" placeholder="Antwort eingeben…" />
+      <footer>
+        <button class="btn" id="skip">Überspringen</button>
+        <button class="btn" id="submit">Absenden</button>
+      </footer>
+    </div>
+  </dialog>
+
+<script>
+/*
+  Jeopardy – Geographie (Single-File)
+  Bearbeitung: Unten CATEGORIES, POINTS, TIMER_PER_QUESTION, CASE_SENSITIVE anpassen. Datei speichern, neu laden.
+*/
+
+/* ======= INHALTE ======= */
+const CATEGORIES = [
+  { name: "Hauptstädte Europas", items: [
+      { q:"Hauptstadt von Ungarn?", a:"Budapest" },
+      { q:"Hauptstadt von Polen?", a:"Warschau" },
+      { q:"Hauptstadt der Schweiz?", a:"Bern" },
+      { q:"Hauptstadt von Portugal?", a:"Lissabon" },
+      { q:"Hauptstadt von Estland?", a:"Tallinn" },
+  ]},
+  { name: "Hauptstädte der Welt", items: [
+      { q:"Hauptstadt von Japan?", a:"Tokio" },
+      { q:"Hauptstadt von Kanada?", a:"Ottawa" },
+      { q:"Hauptstadt von Australien?", a:"Canberra" },
+      { q:"Hauptstadt von Brasilien?", a:"Brasília" },
+      { q:"Hauptstadt von Ägypten?", a:"Kairo" },
+  ]},
+  { name: "Flüsse & Seen", items: [
+      { q:"Längster Fluss Europas?", a:"Wolga" },
+      { q:"Welcher Fluss fließt durch Paris?", a:"Seine" },
+      { q:"In welches Meer mündet die Donau?", a:"Schwarzes Meer" },
+      { q:"Tiefster See der Welt?", a:"Baikalsee" },
+      { q:"Welcher Fluss schuf den Grand Canyon?", a:"Colorado" },
+  ]},
+  { name: "Gebirge & Gipfel", items: [
+      { q:"Höchster Berg der Erde?", a:"Everest" },
+      { q:"Der Mont Blanc liegt in welchem Gebirge?", a:"Alpen" },
+      { q:"Der K2 gehört zu welchem Gebirge?", a:"Karakorum" },
+      { q:"Höchster Punkt Ungarns?", a:"Kékes" },
+      { q:"Der Kilimandscharo liegt in welchem Land?", a:"Tansania" },
+  ]},
+];
+const POINTS = [100, 200, 300, 400, 500];
+const TIMER_PER_QUESTION = 25;   // Sekunden (0 = aus)
+const CASE_SENSITIVE = false;    // Groß-/Kleinschreibung relevant?
+
+/* ======= SPIELLOGIK ======= */
+let score = 0, timerId=null, timeLeft=0, currentCell=null;
+
+const board = document.getElementById("board");
+const scoreEl = document.getElementById("score");
+const timerEl = document.getElementById("timer");
+const dlg = document.getElementById("qdlg");
+const qtitle = document.getElementById("qtitle");
+const qtext = document.getElementById("qtext");
+const answerInput = document.getElementById("answer");
+
+function buildBoard(){
+  board.innerHTML = "";
+  // Kategorien-Header
+  CATEGORIES.forEach(cat=>{
+    const c = el("div","cell category",cat.name);
+    board.appendChild(c);
+  });
+  // Fragen-Felder
+  for (let row=0; row<POINTS.length; row++){
+    for (let col=0; col<CATEGORIES.length; col++){
+      const pts = POINTS[row];
+      const cell = el("button","cell points", pts);
+      cell.dataset.col = col;
+      cell.dataset.row = row;
+      cell.addEventListener("click", ()=>openQuestion(cell));
+      board.appendChild(cell);
+    }
+  }
+}
+function el(tag, cls, text){ const e=document.createElement(tag); e.className=cls; if(text!==undefined)e.textContent=text; return e; }
+function normalize(s){ return CASE_SENSITIVE ? s.trim() : s.toLowerCase().trim(); }
+
+function openQuestion(cell){
+  if (cell.classList.contains("used")) return;
+  const col = +cell.dataset.col, row = +cell.dataset.row;
+  const cat = CATEGORIES[col];
+  const item = cat.items[row];
+  currentCell = { cell, pts: POINTS[row], ans: item.a, title:`${cat.name} – ${POINTS[row]}` };
+  qtitle.textContent = currentCell.title;
+  qtext.textContent = item.q;
+  answerInput.value="";
+  dlg.showModal();
+  startTimer(TIMER_PER_QUESTION, ()=>submitAnswer(true));
+  setTimeout(()=>answerInput.focus(), 50);
+}
+
+function startTimer(sec, onEnd){
+  clearInterval(timerId);
+  if (sec <= 0){ timerEl.textContent = "—"; return; }
+  timeLeft = sec; timerEl.textContent = timeLeft+"s";
+  timerId = setInterval(()=>{
+    timeLeft--; timerEl.textContent = timeLeft+"s";
+    if (timeLeft<=0){ clearInterval(timerId); onEnd(); }
+  },1000);
+}
+
+function submitAnswer(timeout=false){
+  const guess = normalize(answerInput.value);
+  const good = !timeout && guess === normalize(String(currentCell.ans));
+  score += good ? currentCell.pts : -Math.floor(currentCell.pts/2);
+  scoreEl.textContent = score;
+  currentCell.cell.classList.add("used");
+  currentCell.cell.textContent = good ? "✔" : "✖";
+  currentCell.cell.style.color = good ? "var(--ok)" : "var(--bad)";
+  dlg.close();
+  clearInterval(timerId);
+  timerEl.textContent = "—";
+  currentCell = null;
+}
+
+document.getElementById("submit").onclick = ()=>submitAnswer(false);
+document.getElementById("skip").onclick   = ()=>submitAnswer(true);
+document.getElementById("resetBtn").onclick = ()=>{
+  score=0; scoreEl.textContent=0; clearInterval(timerId); timerEl.textContent="—"; buildBoard();
+};
+
+buildBoard();
+
+/* ======= TASTATUR-NAVIGATION ======= */
+let focusIdx = 0; // nur Fragen-Felder (ohne Kategorien)
+function cells(){ return [...document.querySelectorAll(".cell.points")]; }
+function focusCell(){ cells().forEach(c=>c.style.outline="none"); const c=cells()[focusIdx]; if(c){ c.focus(); c.style.outline="2px solid var(--accent)"; } }
+document.addEventListener("keydown",(e)=>{
+  const W = CATEGORIES.length, H = POINTS.length;
+  const x = focusIdx % W, y = Math.floor(focusIdx/W);
+  if (dlg.open){
+    if (e.key==="Escape") dlg.close();
+    return;
+  }
+  if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) e.preventDefault();
+  if (e.key==="ArrowLeft" && x>0)  focusIdx--;
+  if (e.key==="ArrowRight"&& x<W-1) focusIdx++;
+  if (e.key==="ArrowUp"   && y>0)  focusIdx-=W;
+  if (e.key==="ArrowDown" && y<H-1)focusIdx+=W;
+  if (e.key==="Enter") cells()[focusIdx]?.click();
+  focusCell();
+});
+focusCell();
+</script>
+</body>
+</html>
